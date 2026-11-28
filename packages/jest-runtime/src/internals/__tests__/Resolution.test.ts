@@ -383,6 +383,41 @@ describe('Resolution', () => {
       expect(existsSync).toHaveBeenCalledWith(expected);
     });
 
+    test('pairs each module with its own adjacent mock when directories share a mock name', () => {
+      // Both `module1/__mocks__/index.js` and `module2/__mocks__/index.js`
+      // register the name `index`, but neither is reachable through the name
+      // for a relative specifier, so the lookup has to go by path.
+      const resolver = makeResolver({
+        getMockModule: jest.fn(() => null),
+        resolveModule: jest.fn((_from: string, to: string) =>
+          path.join('/src', to, 'index.js'),
+        ),
+      });
+      existsSync.mockReturnValue(true);
+      const r = new Resolution(resolver, [], []);
+
+      expect(r.findManualMock('/test.js', 'module1')).toBe(
+        path.join('/src', 'module1', '__mocks__', 'index.js'),
+      );
+      expect(r.findManualMock('/test.js', 'module2')).toBe(
+        path.join('/src', 'module2', '__mocks__', 'index.js'),
+      );
+    });
+
+    test('prefers the root manual mock over an adjacent one for the same specifier', () => {
+      const resolver = makeResolver({
+        getMockModule: jest.fn(() => '/root/__mocks__/lib.js'),
+        resolveModule: jest.fn(() => '/path/to/lib.js'),
+      });
+      existsSync.mockReturnValue(true);
+      const r = new Resolution(resolver, [], []);
+
+      expect(r.findManualMock('/from.js', 'lib')).toBe(
+        '/root/__mocks__/lib.js',
+      );
+      expect(existsSync).not.toHaveBeenCalled();
+    });
+
     test('returns null when neither root nor sibling mock exists', () => {
       const resolver = makeResolver({
         getMockModule: jest.fn(() => null),
