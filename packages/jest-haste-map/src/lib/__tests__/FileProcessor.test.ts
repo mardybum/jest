@@ -297,6 +297,106 @@ describe('FileProcessor', () => {
       expect(hasteMap.mocks.get('foo')).toBe(second);
     });
 
+    describe('manual mocks next to the module they replace', () => {
+      const entry = (mtime: number) =>
+        ['', mtime, 42, 0, '', null] as [
+          string,
+          number,
+          number,
+          0,
+          string,
+          null,
+        ];
+
+      async function processMocks(
+        files: Array<string>,
+        order: Array<string>,
+        options = {},
+      ) {
+        const hasteMap = createEmptyMap();
+        for (const [i, file] of files.entries()) {
+          hasteMap.files.set(file, entry(1000 + i));
+        }
+        const pool = new MockWorkerPool({
+          maxWorkers: 1,
+          workerPath: FAKE_WORKER_PATH,
+        });
+        jest.mocked(pool.get).mockReturnValue(makeWorker());
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        warn.mockClear();
+        error.mockClear();
+        const fp = new FileProcessor(
+          makeOptions({mocksPattern: /__mocks__/, ...options}),
+          console,
+          pool,
+        );
+        for (const file of order) {
+          await fp.processFile(
+            hasteMap,
+            hasteMap.map,
+            hasteMap.mocks,
+            path.join(ROOT, file),
+          );
+        }
+        return {error, hasteMap, warn};
+      }
+
+      const m1 = path.join('src', 'module1', '__mocks__', 'index.js');
+      const m2 = path.join('src', 'module2', '__mocks__', 'index.js');
+      const r1 = path.join('src', 'module1', 'index.js');
+      const r2 = path.join('src', 'module2', 'index.js');
+
+      it('does not report two path-scoped mocks sharing a name as duplicates', async () => {
+        const {hasteMap, warn} = await processMocks([m1, m2, r1, r2], [m1, m2]);
+
+        expect(warn).not.toHaveBeenCalled();
+        expect(hasteMap.mockDuplicates.size).toBe(0);
+        // The name map is unchanged: last wins.
+        expect(hasteMap.mocks.get('index')).toBe(m2);
+      });
+
+      it('does not throw when throwOnModuleCollision is true', async () => {
+        const {error, hasteMap} = await processMocks(
+          [m1, m2, r1, r2],
+          [m1, m2],
+          {throwOnModuleCollision: true},
+        );
+
+        expect(error).not.toHaveBeenCalled();
+        expect(hasteMap.mockDuplicates.size).toBe(0);
+      });
+
+      it('still reports a duplicate when one mock has no module next to it', async () => {
+        const {hasteMap, warn} = await processMocks([m1, m2, r1], [m1, m2]);
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(hasteMap.mockDuplicates.get('index')).toEqual(new Set([m1, m2]));
+      });
+
+      it('still reports a duplicate against a root mock, in either order', async () => {
+        const root = path.join('__mocks__', 'index.js');
+        for (const order of [
+          [root, m1],
+          [m1, root],
+        ]) {
+          const {hasteMap, warn} = await processMocks([root, m1, r1], order);
+
+          expect(warn).toHaveBeenCalledTimes(1);
+          expect(hasteMap.mockDuplicates.get('index')).toEqual(
+            new Set([root, m1]),
+          );
+        }
+      });
+
+      it('does not let a path-scoped mock displace a root mock in the name map', async () => {
+        const root = path.join('__mocks__', 'index.js');
+        const {hasteMap} = await processMocks([root, m1, r1], [root, m1]);
+
+        expect(hasteMap.mocks.get('index')).toBe(root);
+      });
+    });
+
     it('throws DuplicateError when throwOnModuleCollision is true', async () => {
       const hasteMap = createEmptyMap();
       hasteMap.files.set(path.join('src', 'A.js'), ['', 1000, 42, 0, '', null]);

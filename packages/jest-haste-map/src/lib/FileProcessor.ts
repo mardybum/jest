@@ -69,6 +69,21 @@ export class FileProcessor {
     this._workerPool = workerPool;
   }
 
+  // `<dir>/__mocks__/x.js` is path-scoped when `<dir>/x.js` is a known file:
+  // jest-runtime pairs the two by path, without going through the mock name.
+  private _isPathScopedMock(
+    hasteMap: InternalHasteMap,
+    relativeMockPath: string,
+  ): boolean {
+    const mocksDir = path.dirname(relativeMockPath);
+    if (path.basename(mocksDir) !== '__mocks__') {
+      return false;
+    }
+    return hasteMap.files.has(
+      path.join(path.dirname(mocksDir), path.basename(relativeMockPath)),
+    );
+  }
+
   processFile(
     hasteMap: InternalHasteMap,
     map: ModuleMapData,
@@ -215,10 +230,15 @@ export class FileProcessor {
     ) {
       const mockPath = getMockName(filePath);
       const existingMockPath = mocks.get(mockPath);
+      const isScoped = this._isPathScopedMock(hasteMap, relativeFilePath);
 
       if (existingMockPath) {
         const secondMockPath = fastPath.relative(rootDir, filePath);
-        if (existingMockPath !== secondMockPath) {
+        // A mock that sits next to the module it replaces is found by path at
+        // runtime, so two of them sharing a name are not ambiguous.
+        const isAmbiguous =
+          !isScoped || !this._isPathScopedMock(hasteMap, existingMockPath);
+        if (existingMockPath !== secondMockPath && isAmbiguous) {
           const method = this._options.throwOnModuleCollision
             ? 'error'
             : 'warn';
@@ -246,7 +266,15 @@ export class FileProcessor {
         }
       }
 
-      mocks.set(mockPath, relativeFilePath);
+      // A path-scoped mock must not displace a root or node module mock that
+      // owns the name.
+      if (
+        !existingMockPath ||
+        !isScoped ||
+        this._isPathScopedMock(hasteMap, existingMockPath)
+      ) {
+        mocks.set(mockPath, relativeFilePath);
+      }
     }
 
     if (fileMetadata[H.VISITED]) {
